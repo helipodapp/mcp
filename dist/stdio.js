@@ -35561,6 +35561,7 @@ var backupPath = exports_external.string().max(1024).describe("Absolute path ins
 var migrationId = exports_external.string().describe("Migration id (from list_vps_migrations)");
 var dryRun2 = exports_external.boolean().optional().describe("true = return the price (IDR) and the wallet balance after it; nothing is charged or changed");
 var idempotencyKey = exports_external.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/).optional().describe("Idempotency-Key for the real call. Generated when omitted; pass the same value when retrying so it is never charged twice");
+var environmentId = exports_external.string().uuid().describe("Environment id (from list_projects: each project's environments, e.g. production, staging)");
 var DRY = "dryRun=true returns the price and walletBalanceAfter without charging or changing anything.";
 var dryQuery = (d) => ({ dryRun: d ? "true" : undefined });
 var vpsTools = [
@@ -35576,9 +35577,9 @@ var vpsTools = [
     name: "list_vps",
     title: "List VPS",
     kind: "read",
-    description: "Every server this key can reach (all kinds), with status, providerCode (1 = shares a public address, 2/3 = own IP) and access: the host and SSH port to connect to.",
-    input: { status: exports_external.string().optional().describe("e.g. running, stopped"), projectId: exports_external.string().uuid().optional() },
-    run: (a, api2) => api2.api("GET", "/vps", { query: { status: a.status, projectId: a.projectId } })
+    description: "Every server this key can reach (all kinds), with status, providerCode (1 = shares a public address, 2/3 = own IP), environmentId and access: the host and SSH port to connect to. environmentId narrows it to one environment of a project (servers with none yet count as the project's production one). abuseSuspension is set on a server Helipod suspended after an abuse report: it cannot be started until Helipod lifts it (the user can open a support ticket).",
+    input: { status: exports_external.string().optional().describe("e.g. running, stopped"), projectId: exports_external.string().uuid().optional(), environmentId: environmentId.optional() },
+    run: (a, api2) => api2.api("GET", "/vps", { query: { status: a.status, projectId: a.projectId, environmentId: a.environmentId } })
   }),
   defineTool({
     name: "get_vps",
@@ -35595,6 +35596,7 @@ var vpsTools = [
     description: `Order a server. COSTS MONEY right away (the whole billing period is charged from the wallet; refunded if provisioning fails). Call with dryRun=true first, show the price and the wallet after it, and get the user's explicit OK. ${DRY} autoRenew=false creates it with auto-renew off (renew it with renew_vps). Provisioning takes a few minutes: poll get_vps.`,
     input: {
       projectId: exports_external.string().uuid(),
+      environmentId: environmentId.optional().describe("Environment of that project to put it in (default: the project's production environment)"),
       planId: exports_external.string(),
       name: exports_external.string().min(3).max(50),
       osType: exports_external.string().describe("From the plan's osTemplates, e.g. ubuntu"),
@@ -35611,7 +35613,7 @@ var vpsTools = [
     name: "vps_power",
     title: "Start / stop / restart VPS",
     kind: "destructive",
-    description: "Power action on a server. stop and restart interrupt whatever runs on it.",
+    description: "Power action on a server. stop and restart interrupt whatever runs on it. 423 VPS_SUSPENDED_ABUSE: Helipod suspended it after an abuse report; it cannot be started until Helipod lifts it, so tell the user to open a support ticket.",
     input: { vpsId, action: exports_external.enum(["start", "stop", "restart"]) },
     run: (a, api2) => api2.api("POST", `/vps/${a.vpsId}/${a.action}`)
   }),
@@ -35704,6 +35706,15 @@ var vpsTools = [
     description: "Turn auto-renew on or off (sets the value, safe to repeat). With it off, the server is only renewed by renew_vps and expires otherwise.",
     input: { vpsId, autoRenew: exports_external.boolean() },
     run: (a, api2) => api2.api("POST", `/vps/${a.vpsId}/auto-renew`, { body: { autoRenew: a.autoRenew } })
+  }),
+  defineTool({
+    name: "move_vps_environment",
+    title: "Move VPS to another environment",
+    kind: "write",
+    idempotent: true,
+    description: "Move a server to another environment (e.g. staging) of the same project. Labels only: the server itself, its address and billing do not change. An environment of another project answers 404 ENVIRONMENT_NOT_FOUND.",
+    input: { vpsId, environmentId },
+    run: (a, api2) => api2.api("PATCH", `/vps/${a.vpsId}/environment`, { body: { environmentId: a.environmentId } })
   }),
   defineTool({
     name: "toggle_vps_auto_renew",
@@ -37224,7 +37235,7 @@ var emailTools = [
 
 // src/tools/databases.ts
 var databaseId = exports_external.string().uuid().describe("Database id (from list_databases)");
-var environmentId = exports_external.string().uuid().describe("Environment id (from list_projects). Omit for the primary (production) branch.");
+var environmentId2 = exports_external.string().uuid().describe("Environment id (from list_projects). Omit for the primary (production) branch.");
 var dryRun5 = exports_external.boolean().optional().describe("true = only check and show the result or price; nothing changes");
 var databaseTools = [
   defineTool({
@@ -37273,7 +37284,7 @@ var databaseTools = [
     title: "Get database connection",
     kind: "read",
     description: "Connection string (postgresql://…, pooled, SSL) and its parts for an environment's branch. Contains the password: store it as a secret variable (e.g. DATABASE_URL via set_variables secrets), never print it unless asked.",
-    input: { databaseId, environmentId: environmentId.optional() },
+    input: { databaseId, environmentId: environmentId2.optional() },
     run: (a, api2) => api2.api("GET", `/databases/${a.databaseId}/connection`, { query: { environmentId: a.environmentId } })
   }),
   defineTool({
@@ -37365,7 +37376,7 @@ var databaseTools = [
     description: "Live compute stats of an environment's branch over the last hours: CPU, memory, rows read/written, cache hit rate, connections. grouping min/hour/day sets the point size.",
     input: {
       databaseId,
-      environmentId: environmentId.optional(),
+      environmentId: environmentId2.optional(),
       grouping: exports_external.enum(["min", "hour", "day"]).optional().describe("Default min"),
       hours: exports_external.number().int().min(1).max(720).optional().describe("How far back, default 1")
     },
@@ -37384,7 +37395,7 @@ var databaseTools = [
     title: "List database tables",
     kind: "read",
     description: "Tables and views in the public schema of an environment's branch.",
-    input: { databaseId, environmentId: environmentId.optional() },
+    input: { databaseId, environmentId: environmentId2.optional() },
     run: (a, api2) => api2.api("GET", `/databases/${a.databaseId}/tables`, { query: { environmentId: a.environmentId } })
   }),
   defineTool({
@@ -37392,7 +37403,7 @@ var databaseTools = [
     title: "Describe database table",
     kind: "read",
     description: "Columns of a table (name, type, nullable, default).",
-    input: { databaseId, table: exports_external.string().min(1).max(63), environmentId: environmentId.optional() },
+    input: { databaseId, table: exports_external.string().min(1).max(63), environmentId: environmentId2.optional() },
     run: (a, api2) => api2.api("GET", `/databases/${a.databaseId}/tables/${encodeURIComponent(a.table)}/columns`, { query: { environmentId: a.environmentId } })
   }),
   defineTool({
@@ -37403,7 +37414,7 @@ var databaseTools = [
     input: {
       databaseId,
       table: exports_external.string().min(1).max(63),
-      environmentId: environmentId.optional(),
+      environmentId: environmentId2.optional(),
       limit: exports_external.number().int().min(1).max(200).optional(),
       offset: exports_external.number().int().min(0).optional()
     },
@@ -37414,7 +37425,7 @@ var databaseTools = [
     title: "Query database (read-only)",
     kind: "read",
     description: "Run a read-only SQL statement (SELECT, EXPLAIN, SHOW…) in a read-only transaction; up to 200 rows. Use $1, $2… placeholders with params. Statements that change data are refused (execute_database_sql runs those).",
-    input: { databaseId, sql: exports_external.string().min(1).max(1e4), params: exports_external.array(exports_external.any()).max(100).optional(), environmentId: environmentId.optional() },
+    input: { databaseId, sql: exports_external.string().min(1).max(1e4), params: exports_external.array(exports_external.any()).max(100).optional(), environmentId: environmentId2.optional() },
     run: (a, api2) => api2.api("POST", `/databases/${a.databaseId}/query`, { body: { sql: a.sql, params: a.params, environmentId: a.environmentId } })
   }),
   defineTool({
@@ -37430,7 +37441,7 @@ var databaseTools = [
     title: "Execute SQL (writes)",
     kind: "destructive",
     description: "Run a statement that changes data or schema (INSERT, UPDATE, DELETE, CREATE, ALTER, DROP…). classify_database_sql reports what a statement does without running it. It runs on the chosen environment's branch.",
-    input: { databaseId, sql: exports_external.string().min(1).max(1e4), params: exports_external.array(exports_external.any()).max(100).optional(), environmentId: environmentId.optional() },
+    input: { databaseId, sql: exports_external.string().min(1).max(1e4), params: exports_external.array(exports_external.any()).max(100).optional(), environmentId: environmentId2.optional() },
     run: (a, api2) => api2.api("POST", `/databases/${a.databaseId}/query`, { body: { sql: a.sql, params: a.params, environmentId: a.environmentId, allowWrite: true } })
   })
 ];
@@ -37835,7 +37846,7 @@ var generalTools = [
 ];
 
 // src/server.ts
-var VERSION = "0.5.19";
+var VERSION = "0.5.20";
 var INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers, managed Postgres databases, VPS, domains, email and an AI gateway, billed from a prepaid wallet in Rupiah.
 - Start with list_projects to find projects and environment ids. Account tools (get_wallet, invoices, statements, notifications, get_project_activity, support tickets) cover the account; AI tools (list_ai_models, get_ai_overview, get_ai_usage, AI keys, top-ups, generate_ai_image) cover the AI gateway.
 - Anything that costs money (create/deploy/scale services, resize volumes, upgrade a database plan, create/renew/upgrade VPS, VPS backups, register/renew/transfer domains, email plans and inbox add-ons, AI top-ups and auto top-up, generating images): call it with dryRun=true first (or the price lookup when it has no dry run), tell the user the cost in IDR and the wallet balance after, and wait for an explicit yes before the real call. Never treat silence or an earlier general OK as a yes.

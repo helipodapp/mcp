@@ -11,6 +11,7 @@ const backupPath = z.string().max(1024).describe("Absolute path inside the backu
 const migrationId = z.string().describe("Migration id (from list_vps_migrations)");
 const dryRun = z.boolean().optional().describe("true = return the price (IDR) and the wallet balance after it; nothing is charged or changed");
 const idempotencyKey = z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/).optional().describe("Idempotency-Key for the real call. Generated when omitted; pass the same value when retrying so it is never charged twice");
+const environmentId = z.string().uuid().describe("Environment id (from list_projects: each project's environments, e.g. production, staging)");
 const DRY = "dryRun=true returns the price and walletBalanceAfter without charging or changing anything.";
 const dryQuery = (d?: boolean) => ({ dryRun: d ? "true" : undefined });
 
@@ -23,9 +24,9 @@ export const vpsTools = [
     }),
     defineTool({
         name: "list_vps", title: "List VPS", kind: "read",
-        description: "Every server this key can reach (all kinds), with status, providerCode (1 = shares a public address, 2/3 = own IP) and access: the host and SSH port to connect to.",
-        input: { status: z.string().optional().describe("e.g. running, stopped"), projectId: z.string().uuid().optional() },
-        run: (a, api) => api.api("GET", "/vps", { query: { status: a.status, projectId: a.projectId } }),
+        description: "Every server this key can reach (all kinds), with status, providerCode (1 = shares a public address, 2/3 = own IP), environmentId and access: the host and SSH port to connect to. environmentId narrows it to one environment of a project (servers with none yet count as the project's production one). abuseSuspension is set on a server Helipod suspended after an abuse report: it cannot be started until Helipod lifts it (the user can open a support ticket).",
+        input: { status: z.string().optional().describe("e.g. running, stopped"), projectId: z.string().uuid().optional(), environmentId: environmentId.optional() },
+        run: (a, api) => api.api("GET", "/vps", { query: { status: a.status, projectId: a.projectId, environmentId: a.environmentId } }),
     }),
     defineTool({
         name: "get_vps", title: "Get VPS", kind: "read",
@@ -37,7 +38,8 @@ export const vpsTools = [
         name: "create_vps", title: "Create VPS", kind: "write",
         description: `Order a server. COSTS MONEY right away (the whole billing period is charged from the wallet; refunded if provisioning fails). Call with dryRun=true first, show the price and the wallet after it, and get the user's explicit OK. ${DRY} autoRenew=false creates it with auto-renew off (renew it with renew_vps). Provisioning takes a few minutes: poll get_vps.`,
         input: {
-            projectId: z.string().uuid(), planId: z.string(), name: z.string().min(3).max(50),
+            projectId: z.string().uuid(), environmentId: environmentId.optional().describe("Environment of that project to put it in (default: the project's production environment)"),
+            planId: z.string(), name: z.string().min(3).max(50),
             osType: z.string().describe("From the plan's osTemplates, e.g. ubuntu"), osVersion: z.string().describe("e.g. 24.04"),
             rootPassword: password, billingPeriod: period.optional().describe("Default monthly"),
             autoRenew: z.boolean().optional().describe("false = no automatic renewal from the wallet (default true)"),
@@ -48,7 +50,7 @@ export const vpsTools = [
     }),
     defineTool({
         name: "vps_power", title: "Start / stop / restart VPS", kind: "destructive",
-        description: "Power action on a server. stop and restart interrupt whatever runs on it.",
+        description: "Power action on a server. stop and restart interrupt whatever runs on it. 423 VPS_SUSPENDED_ABUSE: Helipod suspended it after an abuse report; it cannot be started until Helipod lifts it, so tell the user to open a support ticket.",
         input: { vpsId, action: z.enum(["start", "stop", "restart"]) },
         run: (a, api) => api.api("POST", `/vps/${a.vpsId}/${a.action}`),
     }),
@@ -117,6 +119,12 @@ export const vpsTools = [
         description: "Turn auto-renew on or off (sets the value, safe to repeat). With it off, the server is only renewed by renew_vps and expires otherwise.",
         input: { vpsId, autoRenew: z.boolean() },
         run: (a, api) => api.api("POST", `/vps/${a.vpsId}/auto-renew`, { body: { autoRenew: a.autoRenew } }),
+    }),
+    defineTool({
+        name: "move_vps_environment", title: "Move VPS to another environment", kind: "write", idempotent: true,
+        description: "Move a server to another environment (e.g. staging) of the same project. Labels only: the server itself, its address and billing do not change. An environment of another project answers 404 ENVIRONMENT_NOT_FOUND.",
+        input: { vpsId, environmentId },
+        run: (a, api) => api.api("PATCH", `/vps/${a.vpsId}/environment`, { body: { environmentId: a.environmentId } }),
     }),
     defineTool({
         name: "toggle_vps_auto_renew", title: "Toggle VPS auto-renew", kind: "write",

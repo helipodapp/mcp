@@ -94,3 +94,26 @@ describe("VPS paid tools", () => {
         expect(calls[0].body).toEqual({ autoRenew: false });
     });
 });
+
+describe("VPS environments", () => {
+    const ENV = "9b2f6a1e-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
+    test("list_vps passes environmentId; create_vps sends it in the body", async () => {
+        const { f, calls } = fakeApi();
+        const c = await connect(f);
+        await c.callTool({ name: "list_vps", arguments: { projectId: PROJECT, environmentId: ENV } });
+        expect(calls[0].url.pathname).toBe("/api/vps");
+        expect(calls[0].url.searchParams.get("environmentId")).toBe(ENV);
+        await c.callTool({ name: "create_vps", arguments: { ...create, environmentId: ENV, dryRun: true } });
+        expect(calls[1].body.environmentId).toBe(ENV);
+    });
+    test("move_vps_environment: PATCH /vps/:id/environment, idempotent", async () => {
+        const { f, calls } = fakeApi();
+        const c = await connect(f);
+        const tool = (await c.listTools()).tools.find(t => t.name === "move_vps_environment")!;
+        expect(tool.annotations?.idempotentHint).toBe(true);
+        await c.callTool({ name: "move_vps_environment", arguments: { vpsId: VPS, environmentId: ENV } });
+        expect(calls[0].method).toBe("PATCH");
+        expect(calls[0].url.pathname).toBe(`/api/vps/${VPS}/environment`);
+        expect(calls[0].body).toEqual({ environmentId: ENV });
+    });
+});
