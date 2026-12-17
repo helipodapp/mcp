@@ -93,7 +93,7 @@ export const containerTools = [
     }),
     defineTool({
         name: "list_services", title: "List services", kind: "read",
-        description: "Services (containers) in an environment: status, source, resources, domains, latest deployment and daily cost. Status awaiting_payment = a deploy was refused because the wallet could not pay: top up or buy a bundle (get_bundle), then deploy_service again; nothing is lost.",
+        description: "Services (containers) in an environment: status, source, resources, domains, latest deployment and daily cost. Status awaiting_payment = a deploy was refused for funds; read the service's payment.nextStep: when payment.coveredByBundle is true the active bundle already covers it (it deploys again by itself within minutes, or call deploy_service now) and no top-up or bundle purchase is needed; otherwise top up or buy a bundle, then deploy_service. Nothing is lost.",
         input: { environmentId: id("Environment") },
         run: (a, api) => api.api("GET", `${C}/environments/${a.environmentId}/services`),
     }),
