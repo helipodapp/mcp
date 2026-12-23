@@ -4,6 +4,7 @@ import { z } from "zod";
 import { containerTools } from "../src/tools/containers.js";
 import { vpsTools } from "../src/tools/vps.js";
 import { domainTools } from "../src/tools/domains.js";
+import { storageTools } from "../src/tools/storage.js";
 import { databaseTools } from "../src/tools/databases.js";
 import { emailTools } from "../src/tools/email.js";
 import { accountTools } from "../src/tools/account.js";
@@ -16,6 +17,7 @@ const out = process.argv[2] ?? new URL("../../docs-helipod/content/docs/helipod/
 const GROUPS: [string, string, ToolDef<any>[]][] = [
     ["Containers", "Container API key scope. Projects, services, deployments, variables, domains, scaling, volumes, logs, templates.", containerTools],
     ["Databases", "Database API key scope. Managed Postgres: databases, connection, branches per environment, compute, plans, SQL.", databaseTools],
+    ["Object Storage", "Storage API key scope. Plans, buckets and S3 access keys; files are read and written with any S3 client at https://hs3.app.", storageTools],
     ["VPS", "VPS API key scope.", vpsTools],
     ["Domains", "Domain API key scope (a whole-account key). `search_domain` and `domain_prices` need no key.", domainTools],
     ["Email", "Email API key scope, or an email API key (`HELIPOD_EMAIL_API_KEY`). Plan purchases need an Idempotency-Key, which the tools send for you.", emailTools],

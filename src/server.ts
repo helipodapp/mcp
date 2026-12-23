@@ -10,13 +10,14 @@ import { vpsTools } from "./tools/vps.js";
 import { domainTools } from "./tools/domains.js";
 import { emailTools } from "./tools/email.js";
 import { databaseTools } from "./tools/databases.js";
+import { storageTools } from "./tools/storage.js";
 import { accountTools } from "./tools/account.js";
 import { aiTools } from "./tools/ai.js";
 import { generalTools } from "./tools/general.js";
 
-export const VERSION = "0.5.21";
+export const VERSION = "0.5.22";
 
-export const INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers, managed Postgres databases, VPS, domains, email and an AI gateway, billed from a prepaid wallet in Rupiah.
+export const INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers, managed Postgres databases, S3-compatible object storage, VPS, domains, email and an AI gateway, billed from a prepaid wallet in Rupiah.
 - Start with list_projects to find projects and environment ids. Account tools (get_wallet, invoices, statements, notifications, get_project_activity, support tickets) cover the account; AI tools (list_ai_models, get_ai_overview, get_ai_usage, AI keys, top-ups, generate_ai_image, generate_ai_video) cover the AI gateway.
 - Anything that costs money (create/deploy/scale services, resize volumes, upgrade a database plan, create/renew/upgrade VPS, VPS backups, register/renew/transfer domains, email plans and inbox add-ons, AI top-ups and auto top-up, generating images and videos): call it with dryRun=true first (or the price lookup when it has no dry run), tell the user the cost in IDR and the wallet balance after, and wait for an explicit yes before the real call. Never treat silence or an earlier general OK as a yes.
 - What the user really pays: container services are paid from the account's bundle first (get_bundle: a monthly bundle with a CPU / RAM / storage quota) and from the wallet only beyond it. Container dry runs return walletDailyCost (what the wallet pays per day) and bundle.coversIt: when the bundle covers it, say it is included in their bundle and deploy after their OK; never ask for a top-up for something walletDailyCost says is 0, whatever the balance. Quote dailyCost only as the price without a bundle. The bundle covers containers only: VPS, domains, AI, paid database plans and paid email plans are paid from the wallet.
@@ -36,7 +37,7 @@ export const INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers
 - Errors come back as { status, code, error, details? }: 401/403 means the key lacks access (keys choose products and projects in Settings → API keys; wallet, invoices, tickets and AI money need a whole-account key: with a sign-in, reconnect and choose Whole account), 402 means plan limit or low balance.
 Docs: https://docs.helipod.io`;
 
-export const ALL_TOOLS = [...containerTools, ...databaseTools, ...vpsTools, ...domainTools, ...emailTools, ...accountTools, ...aiTools, ...generalTools];
+export const ALL_TOOLS = [...containerTools, ...databaseTools, ...storageTools, ...vpsTools, ...domainTools, ...emailTools, ...accountTools, ...aiTools, ...generalTools];
 
 export function createHelipodServer(config: HelipodConfig): McpServer {
     const server = new McpServer({ name: "helipod", version: VERSION, title: "Helipod" }, { instructions: INSTRUCTIONS });

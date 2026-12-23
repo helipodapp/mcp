@@ -37446,6 +37446,147 @@ var databaseTools = [
   })
 ];
 
+// src/tools/storage.ts
+var projectId2 = exports_external.string().uuid().describe("Project id (from list_projects)");
+var bucketId = exports_external.string().uuid().describe("Bucket id (from list_buckets)");
+var storageClass = exports_external.enum(["standard", "asia"]).describe("standard = global storage behind the Jakarta cache; asia = stored in Asia-Pacific");
+var storageTools = [
+  defineTool({
+    name: "list_storage_plans",
+    title: "List storage plans",
+    kind: "read",
+    description: "Object storage plans: code, class (standard or asia), storage in GB, monthly uploads and downloads included, monthly price (IDR). Bandwidth is unlimited; limits are hard caps, never billed as overage.",
+    input: {},
+    run: (_a3, api2) => api2.api("GET", "/storage/plans")
+  }),
+  defineTool({
+    name: "get_storage",
+    title: "Get object storage",
+    kind: "read",
+    description: "A project's storage plans (status, renewal date, usage against limits, deletion date when unpaid) and buckets. Without projectId: every project of the key that uses storage.",
+    input: { projectId: projectId2.optional() },
+    run: (a, api2) => api2.api("GET", "/storage", { query: { projectId: a.projectId } })
+  }),
+  defineTool({
+    name: "buy_storage_plan",
+    title: "Buy or change a storage plan",
+    kind: "write",
+    description: "Buy a storage plan for a project, renew an ended one, upgrade (applies now, the difference for the rest of the month is charged) or downgrade (from the next renewal, nothing charged). One plan per class per project, renewed monthly from the wallet. COSTS MONEY. dryRun=true returns the action, the charge (IDR) and the wallet balance after it without changing anything. An unpaid plan stops uploads at its end date, goes offline 3 days later and its files are deleted 7 days after the end date.",
+    input: {
+      projectId: projectId2,
+      plan: exports_external.string().max(40).describe("Plan code from list_storage_plans, e.g. standard-100"),
+      dryRun: exports_external.boolean().optional().describe("true = only the price and the wallet after it; nothing is charged"),
+      idempotencyKey: exports_external.string().max(128).optional()
+    },
+    run: (a, api2) => api2.api("POST", "/storage/plan", {
+      query: { projectId: a.projectId, dryRun: a.dryRun ? "true" : undefined },
+      body: { plan: a.plan },
+      idempotencyKey: purchaseKey(a.dryRun, a.idempotencyKey)
+    })
+  }),
+  defineTool({
+    name: "set_storage_auto_renew",
+    title: "Set storage auto-renew",
+    kind: "write",
+    idempotent: true,
+    description: "Turn monthly auto-renew of a project's storage plan on or off. Off: the plan ends at its period end and its files are deleted 7 days later unless renewed with buy_storage_plan.",
+    input: { projectId: projectId2, class: storageClass, enabled: exports_external.boolean() },
+    run: (a, api2) => api2.api("POST", "/storage/plan/auto-renew", { query: { projectId: a.projectId }, body: { class: a.class, enabled: a.enabled } })
+  }),
+  defineTool({
+    name: "list_buckets",
+    title: "List buckets",
+    kind: "read",
+    description: "Buckets with class, public flag, size cap, usage, S3 endpoint and public URL. Optionally narrowed to a project and environment.",
+    input: { projectId: projectId2.optional(), environmentId: exports_external.string().uuid().optional() },
+    run: (a, api2) => api2.api("GET", "/storage/buckets", { query: { projectId: a.projectId, environmentId: a.environmentId } })
+  }),
+  defineTool({
+    name: "get_bucket",
+    title: "Get bucket",
+    kind: "read",
+    description: "One bucket: class, public flag, size cap, CORS rules, usage, S3 endpoint and public URL.",
+    input: { bucketId },
+    run: (a, api2) => api2.api("GET", `/storage/buckets/${a.bucketId}`)
+  }),
+  defineTool({
+    name: "create_bucket",
+    title: "Create bucket",
+    kind: "write",
+    description: "Create a bucket in a project; the project needs an active plan of that class (buy_storage_plan). Names are global hostnames (<name>.hs3.app): 3-63 lowercase letters, digits and hyphens. Private unless isPublic. No extra cost: it uses the plan's storage.",
+    input: {
+      projectId: projectId2,
+      name: exports_external.string().min(3).max(63),
+      class: storageClass.optional(),
+      environmentId: exports_external.string().uuid().optional().describe("Default: the production environment"),
+      isPublic: exports_external.boolean().optional().describe("true = files readable by anyone at https://<name>.hs3.app/<key>"),
+      idempotencyKey: exports_external.string().max(128).optional()
+    },
+    run: (a, api2) => api2.api("POST", "/storage/buckets", {
+      body: { projectId: a.projectId, name: a.name, class: a.class, environmentId: a.environmentId, isPublic: a.isPublic },
+      idempotencyKey: a.idempotencyKey
+    })
+  }),
+  defineTool({
+    name: "update_bucket",
+    title: "Update bucket",
+    kind: "write",
+    idempotent: true,
+    description: "Change a bucket: public or private, a size cap in bytes (null removes it), CORS rules for browser uploads, or its environment.",
+    input: {
+      bucketId,
+      isPublic: exports_external.boolean().optional(),
+      maxBytes: exports_external.number().int().min(0).nullable().optional(),
+      cors: exports_external.array(exports_external.object({
+        allowedOrigins: exports_external.array(exports_external.string()).min(1),
+        allowedMethods: exports_external.array(exports_external.enum(["GET", "HEAD", "PUT", "POST", "DELETE"])).min(1),
+        allowedHeaders: exports_external.array(exports_external.string()).optional(),
+        exposeHeaders: exports_external.array(exports_external.string()).optional(),
+        maxAgeSeconds: exports_external.number().int().optional()
+      })).max(10).nullable().optional(),
+      environmentId: exports_external.string().uuid().optional()
+    },
+    run: (a, api2) => api2.api("PATCH", `/storage/buckets/${a.bucketId}`, { body: { isPublic: a.isPublic, maxBytes: a.maxBytes, cors: a.cors, environmentId: a.environmentId } })
+  }),
+  defineTool({
+    name: "delete_bucket",
+    title: "Delete bucket",
+    kind: "destructive",
+    description: "Delete a bucket and EVERY file in it. Irreversible. Only after the user confirms; confirm must be the bucket name.",
+    input: { bucketId, confirm: exports_external.string().describe("The bucket name, exactly") },
+    run: (a, api2) => api2.api("DELETE", `/storage/buckets/${a.bucketId}`, { body: { confirm: a.confirm } })
+  }),
+  defineTool({
+    name: "list_storage_keys",
+    title: "List storage access keys",
+    kind: "read",
+    description: "S3 access keys of a project: name, access key id, permission (read, write = upload without replacing or deleting, full), bucket restriction, last used. Secrets are never returned.",
+    input: { projectId: projectId2 },
+    run: (a, api2) => api2.api("GET", "/storage/keys", { query: { projectId: a.projectId } })
+  }),
+  defineTool({
+    name: "create_storage_key",
+    title: "Create storage access key",
+    kind: "write",
+    description: "Create an S3 access key for a project's buckets. The answer holds secretAccessKey ONCE, with the endpoint (https://hs3.app, region auto): give it to the user to store; it cannot be shown again.",
+    input: {
+      projectId: projectId2,
+      name: exports_external.string().min(1).max(100),
+      permission: exports_external.enum(["read", "write", "full"]).optional().describe("Default full. write = upload new files only"),
+      bucketIds: exports_external.array(exports_external.string().uuid()).max(100).optional().describe("Only these buckets; omit for every bucket of the project")
+    },
+    run: (a, api2) => api2.api("POST", "/storage/keys", { body: { projectId: a.projectId, name: a.name, permission: a.permission, bucketIds: a.bucketIds } })
+  }),
+  defineTool({
+    name: "revoke_storage_key",
+    title: "Revoke storage access key",
+    kind: "destructive",
+    description: "Revoke an S3 access key: apps using it stop working within a minute.",
+    input: { keyId: exports_external.string().uuid() },
+    run: (a, api2) => api2.api("DELETE", `/storage/keys/${a.keyId}`)
+  })
+];
+
 // src/tools/account.ts
 var uid2 = (what) => exports_external.string().uuid().describe(`${what} id`);
 var limit2 = exports_external.number().int().min(1).max(100).optional();
@@ -37649,7 +37790,7 @@ var accountTools = [
 ];
 
 // src/tools/ai.ts
-var projectId2 = exports_external.string().uuid().optional().describe("Limit to one project (a project key is always limited to its own)");
+var projectId3 = exports_external.string().uuid().optional().describe("Limit to one project (a project key is always limited to its own)");
 var keyId = exports_external.string().uuid().optional().describe("Limit to one AI key (id from list_ai_keys)");
 var model = exports_external.string().max(100).optional().describe("Limit to one model id");
 var dryRun6 = exports_external.boolean().optional().describe("true = only check and show the result; nothing is charged or changed");
@@ -37713,7 +37854,7 @@ var aiTools = [
     title: "AI usage",
     kind: "read",
     description: "This month's AI spend by model, and request history (model, tokens, charge in IDR, latency, status), newest first; page with page/limit.",
-    input: { projectId: projectId2, keyId, model, limit: exports_external.number().int().min(1).max(100).optional(), page: exports_external.number().int().min(1).max(100).optional() },
+    input: { projectId: projectId3, keyId, model, limit: exports_external.number().int().min(1).max(100).optional(), page: exports_external.number().int().min(1).max(100).optional() },
     run: (a, api2) => api2.api("GET", "/ai/usage", { query: { projectId: a.projectId, keyId: a.keyId, model: a.model, limit: a.limit, page: a.page } })
   }),
   defineTool({
@@ -37721,7 +37862,7 @@ var aiTools = [
     title: "AI metrics",
     kind: "read",
     description: "AI requests and spend over time (24h, 7d or 30d) with totals, the previous period and a per-model split.",
-    input: { projectId: projectId2, keyId, model, range: exports_external.enum(["24h", "7d", "30d"]).optional() },
+    input: { projectId: projectId3, keyId, model, range: exports_external.enum(["24h", "7d", "30d"]).optional() },
     run: (a, api2) => api2.api("GET", "/ai/metrics", { query: { projectId: a.projectId, keyId: a.keyId, model: a.model, range: a.range } })
   }),
   defineTool({
@@ -37729,7 +37870,7 @@ var aiTools = [
     title: "List AI keys",
     kind: "read",
     description: "Active AI Gateway keys (name, prefix, project, allowed models, monthly spend limit, last used). Secrets are never returned; new keys are created in the dashboard.",
-    input: { projectId: projectId2 },
+    input: { projectId: projectId3 },
     run: (a, api2) => api2.api("GET", "/ai/keys", { query: { projectId: a.projectId } })
   }),
   defineTool({
@@ -37918,8 +38059,8 @@ var generalTools = [
 ];
 
 // src/server.ts
-var VERSION = "0.5.21";
-var INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers, managed Postgres databases, VPS, domains, email and an AI gateway, billed from a prepaid wallet in Rupiah.
+var VERSION = "0.5.22";
+var INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers, managed Postgres databases, S3-compatible object storage, VPS, domains, email and an AI gateway, billed from a prepaid wallet in Rupiah.
 - Start with list_projects to find projects and environment ids. Account tools (get_wallet, invoices, statements, notifications, get_project_activity, support tickets) cover the account; AI tools (list_ai_models, get_ai_overview, get_ai_usage, AI keys, top-ups, generate_ai_image, generate_ai_video) cover the AI gateway.
 - Anything that costs money (create/deploy/scale services, resize volumes, upgrade a database plan, create/renew/upgrade VPS, VPS backups, register/renew/transfer domains, email plans and inbox add-ons, AI top-ups and auto top-up, generating images and videos): call it with dryRun=true first (or the price lookup when it has no dry run), tell the user the cost in IDR and the wallet balance after, and wait for an explicit yes before the real call. Never treat silence or an earlier general OK as a yes.
 - What the user really pays: container services are paid from the account's bundle first (get_bundle: a monthly bundle with a CPU / RAM / storage quota) and from the wallet only beyond it. Container dry runs return walletDailyCost (what the wallet pays per day) and bundle.coversIt: when the bundle covers it, say it is included in their bundle and deploy after their OK; never ask for a top-up for something walletDailyCost says is 0, whatever the balance. Quote dailyCost only as the price without a bundle. The bundle covers containers only: VPS, domains, AI, paid database plans and paid email plans are paid from the wallet.
@@ -37938,7 +38079,7 @@ var INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers, managed
 - Never print secrets (passwords, secret variable values, secret files) unless the user asks for them. Domain owner details are personal data: use only what the user gave.
 - Errors come back as { status, code, error, details? }: 401/403 means the key lacks access (keys choose products and projects in Settings → API keys; wallet, invoices, tickets and AI money need a whole-account key: with a sign-in, reconnect and choose Whole account), 402 means plan limit or low balance.
 Docs: https://docs.helipod.io`;
-var ALL_TOOLS = [...containerTools, ...databaseTools, ...vpsTools, ...domainTools, ...emailTools, ...accountTools, ...aiTools, ...generalTools];
+var ALL_TOOLS = [...containerTools, ...databaseTools, ...storageTools, ...vpsTools, ...domainTools, ...emailTools, ...accountTools, ...aiTools, ...generalTools];
 function createHelipodServer(config2) {
   const server = new McpServer({ name: "helipod", version: VERSION, title: "Helipod" }, { instructions: INSTRUCTIONS });
   const api2 = new HelipodClient({ userAgent: `helipod-mcp/${VERSION}`, ...config2 });
