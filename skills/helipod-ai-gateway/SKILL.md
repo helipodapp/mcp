@@ -51,6 +51,15 @@ const img = await ai.images.generate({ model: "seedream-image-v5.0-flash", promp
 - The request waits up to ~80 s; otherwise it answers `202` with an `id`: poll `GET /v1/images/generations/{id}` until `status` is `succeeded` or `failed`. Failed images are not charged.
 - To make an image for the user right now (not in their code), use the MCP tools instead: `generate_ai_image` (dryRun=true first for the price, then the real call; it returns the images and their links), `get_ai_image`, `list_ai_images`. They bill the AI balance the same way.
 
+## Videos
+
+`POST https://ai.helipod.io/v1/videos/generations` (same key): `{ model, prompt, duration?, resolution?, aspect_ratio?, audio?, image?: "https://…", async?: true }`. Not in the OpenAI SDK: call it with fetch.
+
+- Video models and their durations, resolutions, aspect ratios and prices per video are at https://docs.helipod.io/docs/ai-gateway/videos (and in `list_ai_models` → `videoModels`). Some models only animate an image (`image` required).
+- A video takes 1 to 10 minutes. The request waits up to ~60 s, then answers `202` with an `id`: send `"async": true` and poll `GET /v1/videos/generations/{id}` every 10-30 s until `status` is `succeeded` (`data[0].url`, an MP4) or `failed`. Failed videos are not charged.
+- **Videos are kept for 7 days, then deleted with their links** (`expires_at`). Download the MP4 right away and store it in the app's own storage.
+- For a video for the user right now, use the MCP tools: `generate_ai_video` (dryRun=true first for the price, then the real call), `get_ai_video`, `list_ai_videos`.
+
 ## Practical rules
 
 - Stream (`stream: true`) for long answers and reasoning models. One request may take at most 10 minutes; set the client timeout to at least 10 minutes. Failed requests are not charged.

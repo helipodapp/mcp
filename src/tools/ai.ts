@@ -1,6 +1,6 @@
 // AI API tools: the AI Gateway account of the key owner: model prices, balance, usage, metrics, AI keys
 // (list / revoke; creating or revealing a key stays in the dashboard), top-up from the wallet and auto top-up,
-// and image generation (billed to the AI balance; images are kept 7 days).
+// image and video generation (billed to the AI balance; images and videos are kept 7 days).
 import { z } from "zod";
 import type { HelipodClient } from "../client.js";
 import { defineTool, purchaseKey, type Extra } from "../tool.js";
@@ -11,10 +11,12 @@ const model = z.string().max(100).optional().describe("Limit to one model id");
 const dryRun = z.boolean().optional().describe("true = only check and show the result; nothing is charged or changed");
 const ACCOUNT_KEY = "Needs a whole-account key (a key limited to one project gets 403 ACCOUNT_KEY_REQUIRED).";
 const imageProject = z.string().uuid().optional().describe("Project the images belong to (required with a whole-account key; a project key uses its own)");
+const videoProject = z.string().uuid().optional().describe("Project the videos belong to (required with a whole-account key; a project key uses its own)");
+const requestId = z.string().regex(/^req_[0-9a-f-]{36}$/);
 
 /** Shown inline so the model (and the user, in clients that render it) can see the result; bigger ones are links. */
 const INLINE_MAX_BYTES = 1_500_000, INLINE_TOTAL_BYTES = 4_000_000, INLINE_MAX_IMAGES = 4;
-const POLL_MS = 3_000;
+const POLL_MS = 3_000, VIDEO_POLL_MS = 5_000;
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 /** The finished images of one request: inline when small enough (budgeted), otherwise a link. */
@@ -31,10 +33,20 @@ async function showImages(job: any, api: HelipodClient): Promise<Extra[]> {
     return out;
 }
 
+/** The finished video of one request, as a link (videos are too big to show inline). */
+function showVideos(job: any): Promise<Extra[]> {
+    if (job?.status !== "succeeded" || !Array.isArray(job.data)) return Promise.resolve([]);
+    const until = job.expires_at ? new Date(job.expires_at * 1000).toISOString().slice(0, 10) : "in 7 days";
+    return Promise.resolve(job.data.map((v: any, i: number) => ({
+        type: "resource_link" as const, uri: v.url, name: `${job.id}-${i + 1}.mp4`, mimeType: "video/mp4",
+        description: `Generated video ${i + 1} (MP4; link valid until the video is deleted, ${until})`,
+    })));
+}
+
 export const aiTools = [
     defineTool({
         name: "list_ai_models", title: "List AI models and prices", kind: "read",
-        description: "Models available through the Helipod AI Gateway with the price this account pays (IDR per 1M input / cached / output tokens) and any promos running. imageModels lists the image models (generate_ai_image) with their sizes and price per image.",
+        description: "Models available through the Helipod AI Gateway with the price this account pays (IDR per 1M input / cached / output tokens) and any promos running. imageModels lists the image models (generate_ai_image) with their sizes and price per image; videoModels lists the video models (generate_ai_video) with text/image to video, durations, resolutions, aspect ratios, audio and the price per video for each resolution and duration.",
         input: {},
         run: (_a, api) => api.api("GET", "/ai/models"),
     }),
@@ -113,6 +125,56 @@ export const aiTools = [
             before: z.string().regex(/^req_[0-9a-f-]{36}$/).optional().describe("last_id of the previous page"),
         },
         run: (a, api) => api.api("GET", "/ai/images", { query: { projectId: a.projectId, limit: a.limit, before: a.before } }),
+    }),
+    defineTool({
+        name: "generate_ai_video", title: "Generate a video", kind: "write",
+        description: "Generate a video with a Helipod AI Gateway video model (list_ai_models shows them under videoModels, with durations, resolutions, aspect ratios, audio and the price per video). COSTS MONEY from the AI balance: call with dryRun=true first to get the price (by duration and resolution, with or without audio), tell the user, and wait for a yes. A video takes 1 to 10 minutes: the real call waits up to `wait` seconds (default 50) and then returns the id: call get_ai_video every 15-30 seconds until it is done. Videos are kept 7 days, then deleted: tell the user to download the ones they keep. Failed videos are not charged.",
+        input: {
+            model: z.string().min(1).max(100).describe("Video model code from list_ai_models videoModels"),
+            prompt: z.string().min(1).max(5000),
+            duration: z.number().int().min(1).max(120).optional().describe("Seconds, one of the model's durations (default: the model's defaultDuration)"),
+            resolution: z.string().max(20).optional().describe("One of the model's resolutions, e.g. 720p (default: the model's defaultResolution)"),
+            aspectRatio: z.string().max(20).optional().describe("One of the model's aspect ratios, e.g. 16:9 (default: the model's defaultAspectRatio)"),
+            audio: z.boolean().optional().describe("Generate sound (only models with audio: true; default: the model's audioDefault). Changes the price"),
+            image: z.string().url().startsWith("https://").optional().describe("First frame / image to animate, as an https:// link to the image file (required for models with textToVideo false; only models with imageToVideo true)"),
+            projectId: videoProject,
+            dryRun,
+            wait: z.number().int().min(0).max(55).optional().describe("Seconds to wait for the result (default 50; 0 = return the id at once)"),
+            idempotencyKey: z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/).optional().describe("Idempotency-Key for the real request. Generated when omitted; pass the same value when retrying so it is never charged twice"),
+        },
+        run: async (a, api) => {
+            const body = { model: a.model, prompt: a.prompt, duration: a.duration, resolution: a.resolution, aspectRatio: a.aspectRatio, audio: a.audio, image: a.image, projectId: a.projectId };
+            if (a.dryRun) return api.api("POST", "/ai/videos", { body, query: { dryRun: "true" } });
+            const started: any = await api.api("POST", "/ai/videos", { body, idempotencyKey: purchaseKey(false, a.idempotencyKey) });
+            const deadline = Date.now() + (a.wait ?? 50) * 1000;
+            let job: any = { ...started };
+            while ((job.status === "processing" || job.status === "queued") && Date.now() + VIDEO_POLL_MS < deadline) {
+                await sleep(VIDEO_POLL_MS);
+                job = await api.api("GET", `/ai/videos/${started.id}`);
+            }
+            if (job.status === "processing" || job.status === "queued") {
+                return { ...started, status: job.status, next: `Still generating (videos take 1 to 10 minutes): call get_ai_video with id ${started.id} every 15-30 seconds.` };
+            }
+            return job;
+        },
+        present: (data, _api, a) => (a.dryRun ? Promise.resolve([]) : showVideos(data)),
+    }),
+    defineTool({
+        name: "get_ai_video", title: "Get a video request", kind: "read",
+        description: "One video request by id (from generate_ai_video): status (queued / processing / succeeded / failed), the video link (MP4, no key needed), the date it is deleted, or the error.",
+        input: { id: requestId.describe("Request id, req_…") },
+        run: (a, api) => api.api("GET", `/ai/videos/${a.id}`),
+        present: data => showVideos(data),
+    }),
+    defineTool({
+        name: "list_ai_videos", title: "List generated videos", kind: "read",
+        description: "Video requests of a project from the last 7 days (older ones are deleted), newest first: id, model, prompt, duration, resolution, aspect ratio, status, fresh links. Page with `before` (the last id of the previous page).",
+        input: {
+            projectId: videoProject,
+            limit: z.number().int().min(1).max(50).optional(),
+            before: requestId.optional().describe("last_id of the previous page"),
+        },
+        run: (a, api) => api.api("GET", "/ai/videos", { query: { projectId: a.projectId, limit: a.limit, before: a.before } }),
     }),
     defineTool({
         name: "topup_ai_balance", title: "Top up AI balance", kind: "write",
