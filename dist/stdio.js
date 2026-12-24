@@ -37513,10 +37513,10 @@ var storageTools = [
     name: "create_bucket",
     title: "Create bucket",
     kind: "write",
-    description: "Create a bucket in a project; the project needs an active plan of that class (buy_storage_plan). Names are global hostnames (<name>.hs3.app): 3-63 lowercase letters, digits and hyphens. Private unless isPublic. No extra cost: it uses the plan's storage.",
+    description: `Create a bucket in a project; the project needs an active plan of that class (buy_storage_plan). name is a label (3-56 lowercase letters, digits and hyphens, no "--"); the bucket gets the full name <label>--<6 random characters> (e.g. uploads--k7f3xq), returned as name: use that full name with S3 tools and public URLs. Private unless isPublic. No extra cost: it uses the plan's storage.`,
     input: {
       projectId: projectId2,
-      name: exports_external.string().min(3).max(63),
+      name: exports_external.string().min(3).max(56),
       class: storageClass.optional(),
       environmentId: exports_external.string().uuid().optional().describe("Default: the production environment"),
       isPublic: exports_external.boolean().optional().describe("true = files readable by anyone at https://<name>.hs3.app/<key>"),
@@ -38059,7 +38059,7 @@ var generalTools = [
 ];
 
 // src/server.ts
-var VERSION = "0.5.22";
+var VERSION = "0.5.23";
 var INSTRUCTIONS = `Helipod is a cloud platform (Indonesia): containers, managed Postgres databases, S3-compatible object storage, VPS, domains, email and an AI gateway, billed from a prepaid wallet in Rupiah.
 - Start with list_projects to find projects and environment ids. Account tools (get_wallet, invoices, statements, notifications, get_project_activity, support tickets) cover the account; AI tools (list_ai_models, get_ai_overview, get_ai_usage, AI keys, top-ups, generate_ai_image, generate_ai_video) cover the AI gateway.
 - Anything that costs money (create/deploy/scale services, resize volumes, upgrade a database plan, create/renew/upgrade VPS, VPS backups, register/renew/transfer domains, email plans and inbox add-ons, AI top-ups and auto top-up, generating images and videos): call it with dryRun=true first (or the price lookup when it has no dry run), tell the user the cost in IDR and the wallet balance after, and wait for an explicit yes before the real call. Never treat silence or an earlier general OK as a yes.

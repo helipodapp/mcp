@@ -54,9 +54,9 @@ export const storageTools = [
     }),
     defineTool({
         name: "create_bucket", title: "Create bucket", kind: "write",
-        description: "Create a bucket in a project; the project needs an active plan of that class (buy_storage_plan). Names are global hostnames (<name>.hs3.app): 3-63 lowercase letters, digits and hyphens. Private unless isPublic. No extra cost: it uses the plan's storage.",
+        description: "Create a bucket in a project; the project needs an active plan of that class (buy_storage_plan). name is a label (3-56 lowercase letters, digits and hyphens, no \"--\"); the bucket gets the full name <label>--<6 random characters> (e.g. uploads--k7f3xq), returned as name: use that full name with S3 tools and public URLs. Private unless isPublic. No extra cost: it uses the plan's storage.",
         input: {
-            projectId, name: z.string().min(3).max(63), class: storageClass.optional(),
+            projectId, name: z.string().min(3).max(56), class: storageClass.optional(),
             environmentId: z.string().uuid().optional().describe("Default: the production environment"),
             isPublic: z.boolean().optional().describe("true = files readable by anyone at https://<name>.hs3.app/<key>"),
             idempotencyKey: z.string().max(128).optional(),
