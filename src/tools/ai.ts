@@ -1,6 +1,7 @@
 // AI API tools: the AI Gateway account of the key owner: model prices, balance, usage, metrics, AI keys
 // (list / revoke; creating or revealing a key stays in the dashboard), top-up from the wallet and auto top-up,
-// image and video generation (billed to the AI balance; images and videos are kept 7 days).
+// image and video generation, text to speech and speech to text (billed to the AI balance; images, videos, audio
+// files and transcripts are kept 7 days).
 import { z } from "zod";
 import type { HelipodClient } from "../client.js";
 import { defineTool, purchaseKey, type Extra } from "../tool.js";
@@ -12,7 +13,10 @@ const dryRun = z.boolean().optional().describe("true = only check and show the r
 const ACCOUNT_KEY = "Needs a whole-account key (a key limited to one project gets 403 ACCOUNT_KEY_REQUIRED).";
 const imageProject = z.string().uuid().optional().describe("Project the images belong to (required with a whole-account key; a project key uses its own)");
 const videoProject = z.string().uuid().optional().describe("Project the videos belong to (required with a whole-account key; a project key uses its own)");
+const audioProject = z.string().uuid().optional().describe("Project the request belongs to (required with a whole-account key; a project key uses its own)");
 const requestId = z.string().regex(/^req_[0-9a-f-]{36}$/);
+const idempotencyKey = z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/).optional().describe("Idempotency-Key for the real request. Generated when omitted; pass the same value when retrying so it is never charged twice");
+const SPEECH_MIME: Record<string, string> = { mp3: "audio/mpeg", wav: "audio/wav", flac: "audio/flac", opus: "audio/ogg", pcm: "audio/L16" };
 
 /** Shown inline so the model (and the user, in clients that render it) can see the result; bigger ones are links. */
 const INLINE_MAX_BYTES = 1_500_000, INLINE_TOTAL_BYTES = 4_000_000, INLINE_MAX_IMAGES = 4;
@@ -43,10 +47,25 @@ function showVideos(job: any): Promise<Extra[]> {
     })));
 }
 
+/** The audio file of a speech request, as a link (never downloaded). POST answers carry `url`; GET answers `data[]`. */
+function showSpeech(job: any): Promise<Extra[]> {
+    if (job?.status !== "succeeded") return Promise.resolve([]);
+    const files: { url: string; format?: string }[] = Array.isArray(job.data) ? job.data : job.url ? [{ url: job.url, format: job.format }] : [];
+    const exp = job.expires_at ? new Date(job.expires_at * 1000) : job.expiresAt ? new Date(job.expiresAt) : null;
+    const until = exp && !isNaN(exp.getTime()) ? exp.toISOString().slice(0, 10) : "in 7 days";
+    return Promise.resolve(files.filter(f => typeof f?.url === "string").map((f, i) => {
+        const format = f.format ?? job.format ?? "mp3";
+        return {
+            type: "resource_link" as const, uri: f.url, name: `${job.id}-${i + 1}.${format}`, mimeType: SPEECH_MIME[format] ?? "application/octet-stream",
+            description: `Generated speech ${i + 1} (${format}; link valid until the file is deleted, ${until})`,
+        };
+    }));
+}
+
 export const aiTools = [
     defineTool({
         name: "list_ai_models", title: "List AI models and prices", kind: "read",
-        description: "Models available through the Helipod AI Gateway with the price this account pays (IDR per 1M input / cached / output tokens) and any promos running. imageModels lists the image models (generate_ai_image) with their sizes and price per image; videoModels lists the video models (generate_ai_video) with text/image to video, durations, resolutions, aspect ratios, audio and the price per video for each resolution and duration.",
+        description: "Models available through the Helipod AI Gateway with the price this account pays (IDR per 1M input / cached / output tokens) and any promos running. imageModels lists the image models (generate_ai_image) with their sizes and price per image; videoModels lists the video models (generate_ai_video) with text/image to video, durations, resolutions, aspect ratios, audio and the price per video for each resolution and duration; speechModels lists the text-to-speech models (generate_ai_speech) with their voices, default voice, formats, maximum characters and price per 1,000 characters; transcriptionModels lists the speech-to-text models (transcribe_audio) with languages, automatic language detection, maximum minutes and file size and the price per minute.",
         input: {},
         run: (_a, api) => api.api("GET", "/ai/models"),
     }),
@@ -175,6 +194,90 @@ export const aiTools = [
             before: requestId.optional().describe("last_id of the previous page"),
         },
         run: (a, api) => api.api("GET", "/ai/videos", { query: { projectId: a.projectId, limit: a.limit, before: a.before } }),
+    }),
+    defineTool({
+        name: "generate_ai_speech", title: "Text to speech", kind: "write",
+        description: "Turn text into spoken audio with a Helipod AI Gateway text-to-speech model (list_ai_models shows them under speechModels, with voices, formats and the price per 1,000 characters). COSTS MONEY from the AI balance: call with dryRun=true first to get the price (characters x price per 1,000 characters), tell the user, and wait for a yes. The real call returns a link to the audio file (it is not downloaded). Audio files are kept 7 days, then deleted: tell the user to download the ones they keep. Failed requests are not charged.",
+        input: {
+            model: z.string().min(1).max(100).describe("Text-to-speech model code from list_ai_models speechModels"),
+            input: z.string().min(1).max(10000).describe("The text to speak (at most the model's maxChars, 10,000; split longer text into several requests)"),
+            voice: z.string().max(100).optional().describe("Voice id from the model's voices (default: the model's defaultVoice)"),
+            format: z.enum(["mp3", "wav", "flac", "opus", "pcm"]).optional().describe("Audio format, one of the model's formats (default mp3)"),
+            speed: z.number().min(0.5).max(2).optional().describe("Speaking speed, 0.5 to 2 (default 1)"),
+            language: z.string().regex(/^[a-z]{2}$/).optional().describe("Two-letter language of the text to lean towards, e.g. id or en (default: detected)"),
+            projectId: audioProject,
+            dryRun,
+            idempotencyKey,
+        },
+        run: async (a, api) => {
+            const body = { model: a.model, input: a.input, voice: a.voice, format: a.format, speed: a.speed, language: a.language, projectId: a.projectId };
+            if (a.dryRun) return api.api("POST", "/ai/speech", { body, query: { dryRun: "true" } });
+            const r: any = await api.api("POST", "/ai/speech", { body, idempotencyKey: purchaseKey(false, a.idempotencyKey) });
+            if (r?.status === "processing" || r?.status === "queued") return { ...r, next: `Still being made: call get_ai_speech with id ${r.id} in a few seconds.` };
+            return r;
+        },
+        present: (data, _api, a) => (a.dryRun ? Promise.resolve([]) : showSpeech(data)),
+    }),
+    defineTool({
+        name: "get_ai_speech", title: "Get a speech request", kind: "read",
+        description: "One text-to-speech request by id (from generate_ai_speech): status, the audio file link (no key needed), length in seconds, characters, the text and voice, the date it is deleted, or the error.",
+        input: { id: requestId.describe("Request id, req_…") },
+        run: (a, api) => api.api("GET", `/ai/speech/${a.id}`),
+        present: data => showSpeech(data),
+    }),
+    defineTool({
+        name: "list_ai_speech", title: "List generated speech", kind: "read",
+        description: "Text-to-speech requests of a project from the last 7 days (older ones are deleted), newest first: id, model, text, voice, format, status, fresh links. Page with `before` (the last id of the previous page).",
+        input: {
+            projectId: audioProject,
+            limit: z.number().int().min(1).max(50).optional(),
+            before: requestId.optional().describe("last_id of the previous page"),
+        },
+        run: (a, api) => api.api("GET", "/ai/speech", { query: { projectId: a.projectId, limit: a.limit, before: a.before } }),
+    }),
+    defineTool({
+        name: "transcribe_audio", title: "Speech to text", kind: "write",
+        description: "Transcribe an audio or video file from a public https link (a direct link to the file, not a share page; up to the model's maxUrlMb and maxMinutes, 100 MB and 30 minutes) with a Helipod AI Gateway speech-to-text model (list_ai_models shows them under transcriptionModels, with the price per minute). COSTS MONEY from the AI balance: call with dryRun=true first to get the price per minute (the length is known only once the file is read), tell the user, and wait for a yes. Leave language out unless you are sure of it: it is detected automatically, and a wrong language garbles the transcript. The real call waits up to `wait` seconds (default 50) and returns the text, language, duration and timed segments, or the id: then call get_ai_transcription every 10-20 seconds. Transcripts are kept 7 days. Failed requests are not charged.",
+        input: {
+            model: z.string().min(1).max(100).describe("Speech-to-text model code from list_ai_models transcriptionModels"),
+            url: z.string().url().startsWith("https://").max(2000).describe("Public https:// link to the audio or video file itself"),
+            language: z.string().regex(/^[a-z]{2}$/).optional().describe("Two-letter language spoken, e.g. id or en. Best left out (detected automatically); a wrong value garbles the result"),
+            projectId: audioProject,
+            dryRun,
+            wait: z.number().int().min(0).max(55).optional().describe("Seconds to wait for the transcript (default 50; 0 = return the id at once)"),
+            idempotencyKey,
+        },
+        run: async (a, api) => {
+            const body = { model: a.model, url: a.url, language: a.language, projectId: a.projectId };
+            if (a.dryRun) return api.api("POST", "/ai/transcriptions", { body, query: { dryRun: "true" } });
+            const started: any = await api.api("POST", "/ai/transcriptions", { body, idempotencyKey: purchaseKey(false, a.idempotencyKey) });
+            const deadline = Date.now() + (a.wait ?? 50) * 1000;
+            let job: any = { ...started };
+            while ((job.status === "processing" || job.status === "queued") && Date.now() + POLL_MS < deadline) {
+                await sleep(POLL_MS);
+                job = await api.api("GET", `/ai/transcriptions/${started.id}`);
+            }
+            if (job.status === "processing" || job.status === "queued") {
+                return { ...started, status: job.status, next: `Still transcribing: call get_ai_transcription with id ${started.id} every 10-20 seconds.` };
+            }
+            return job;
+        },
+    }),
+    defineTool({
+        name: "get_ai_transcription", title: "Get a transcription", kind: "read",
+        description: "One transcription by id (from transcribe_audio): status (queued / processing / succeeded / failed), the text, the language heard, duration and timed segments, the date it is deleted, or the error.",
+        input: { id: requestId.describe("Request id, req_…") },
+        run: (a, api) => api.api("GET", `/ai/transcriptions/${a.id}`),
+    }),
+    defineTool({
+        name: "list_ai_transcriptions", title: "List transcriptions", kind: "read",
+        description: "Transcriptions of a project from the last 7 days (older ones are deleted), newest first: id, model, status, language, file name, text. Page with `before` (the last id of the previous page).",
+        input: {
+            projectId: audioProject,
+            limit: z.number().int().min(1).max(50).optional(),
+            before: requestId.optional().describe("last_id of the previous page"),
+        },
+        run: (a, api) => api.api("GET", "/ai/transcriptions", { query: { projectId: a.projectId, limit: a.limit, before: a.before } }),
     }),
     defineTool({
         name: "topup_ai_balance", title: "Top up AI balance", kind: "write",

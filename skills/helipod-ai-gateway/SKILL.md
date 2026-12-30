@@ -1,6 +1,6 @@
 ---
 name: helipod-ai-gateway
-description: Add AI features to an application using the Helipod AI Gateway (ai.helipod.io) - OpenAI and Anthropic compatible endpoints plus image generation, one key for many models, billed per token in Rupiah. Use when the user wants to call LLMs from their code through Helipod or switch an OpenAI/Anthropic integration to Helipod.
+description: Add AI features to an application using the Helipod AI Gateway (ai.helipod.io) - OpenAI and Anthropic compatible endpoints plus image, video and speech generation and transcription, one key for many models, billed per token in Rupiah. Use when the user wants to call LLMs from their code through Helipod or switch an OpenAI/Anthropic integration to Helipod.
 ---
 
 # Helipod AI Gateway
@@ -59,6 +59,16 @@ const img = await ai.images.generate({ model: "seedream-image-v5.0-flash", promp
 - A video takes 1 to 10 minutes. The request waits up to ~60 s, then answers `202` with an `id`: send `"async": true` and poll `GET /v1/videos/generations/{id}` every 10-30 s until `status` is `succeeded` (`data[0].url`, an MP4) or `failed`. Failed videos are not charged.
 - **Videos are kept for 7 days, then deleted with their links** (`expires_at`). Download the MP4 right away and store it in the app's own storage.
 - For a video for the user right now, use the MCP tools: `generate_ai_video` (dryRun=true first for the price, then the real call), `get_ai_video`, `list_ai_videos`.
+
+## Speech (text to speech and speech to text)
+
+Same key, OpenAI audio API shape, so `ai.audio.speech.create` and `ai.audio.transcriptions.create` work.
+
+- Text to speech: `POST https://ai.helipod.io/v1/audio/speech` `{ model, input, voice?, response_format?: "mp3"|"wav"|"flac"|"opus"|"pcm", speed?: 0.5-2, language?, output?: "url" }`. It answers with the audio itself, or with `"output": "url"` a JSON result with a link. Up to 10,000 characters per request; split longer text. Priced per 1,000 characters.
+- Speech to text: `POST https://ai.helipod.io/v1/audio/transcriptions` with a multipart `file` (up to 25 MB) or JSON `{ model, url }` (a direct https link to the file, up to 100 MB; at most 30 minutes of audio). Priced per minute of audio. **Leave `language` out unless you are sure of it**: it is detected automatically, and a wrong language garbles the transcript. A long file answers `202` with an `id`: poll `GET /v1/audio/transcriptions/{id}`.
+- Models, voices, formats and prices are at https://docs.helipod.io/docs/ai-gateway/audio (and in `list_ai_models` → `speechModels` / `transcriptionModels`). Failed requests are not charged.
+- **Audio files and transcripts are kept for 7 days, then deleted** (`expires_at`). Store what the app needs in its own storage.
+- For speech or a transcript for the user right now, use the MCP tools: `generate_ai_speech` / `transcribe_audio` with dryRun=true first, tell the user the price and wait for their OK before the real call; then `get_ai_speech`, `list_ai_speech`, `get_ai_transcription`, `list_ai_transcriptions`. Tell the user the audio link works for 7 days.
 
 ## Practical rules
 
